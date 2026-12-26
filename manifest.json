@@ -1,7 +1,7 @@
 {
   "name": "Chůvička",
   "short_name": "Chůvička",
-  "description": "WebRTC chůvička se šumy a detekcí pláče",
+  "description": "WebRTC chůvička – živý obraz a zvuk",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
