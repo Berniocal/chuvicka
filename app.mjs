@@ -19,7 +19,9 @@ const alive=r=>state.run===r&&!r.stopped;
 const peerAlive=(r,p)=>alive(r)&&r.peer===p&&!p.closed;
 const say=(r,msg,detail='')=>{
   if(!alive(r))return;
-  $(r.mode==='child'?'connChild':'parentStatus').textContent=msg;
+  const status=$(r.mode==='child'?'connChild':'parentStatus');
+  status.textContent=msg;
+  status.classList.toggle('connection-warning',msg.startsWith('⚠'));
   $(r.mode==='child'?'childInfo':'parentInfo').textContent=detail;
 };
 function safeCode(value){const s=value.trim();if(!/^[A-Za-z0-9_-]{1,24}$/.test(s))throw Error('Zadej platný kód místnosti.');return s;}
@@ -48,14 +50,35 @@ async function holdScreen(){
   if(alive(r))$('awakeInfo').textContent=state.lock?'Ochrana proti automatickému uspání je aktivní.':!v.paused&&v.readyState>=2?'Běží záložní video proti uspání. Displej případně nastav, aby se automaticky nezamykal.':'Ochranu proti uspání se nepodařilo ověřit. Prodluž čas automatického uspání v nastavení zařízení.';
 }
 function startAwake(){holdScreen();clearInterval(state.awakeTimer);state.awakeTimer=setInterval(holdScreen,5000);}
-function stopAwake(){clearInterval(state.awakeTimer);state.awakeTimer=null;$('keepAwakeVideo').pause();const old=state.lock;state.lock=null;old?.release().catch(()=>{});$('awakeInfo').textContent='';$('blackScreenOverlay').classList.remove('active');}
+function stopAwake(){$('blackScreenOverlay').classList.remove('warning');clearInterval(state.awakeTimer);state.awakeTimer=null;$('keepAwakeVideo').pause();const old=state.lock;state.lock=null;old?.release().catch(()=>{});$('awakeInfo').textContent='';$('blackScreenOverlay').classList.remove('active');}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&state.run){holdScreen();if(state.run.mode==='parent')checkParent(state.run);}});
 
 function disconnectBeep(){
   navigator.vibrate?.([350,120,350,120,600]);
   try{const ctx=state.beepCtx;if(!ctx||ctx.state!=='running')return;for(let i=0;i<3;i++){const o=ctx.createOscillator(),g=ctx.createGain(),t=ctx.currentTime+i*.27;o.frequency.value=650-i*100;g.gain.value=.001;o.connect(g).connect(ctx.destination);o.start(t);g.gain.exponentialRampToValueAtTime(.22,t+.02);g.gain.exponentialRampToValueAtTime(.001,t+.2);o.stop(t+.23);}}catch{}
 }
-function markLost(r,reason){if(!alive(r))return;if(!r.lost)disconnectBeep();r.lost=true;say(r,'⚠ Spojení přerušeno',reason);$('remoteVideoParent').classList.add('hidden');show('parentVideoInfo',false);}
+function dimText(r){
+  const overlay=$('blackScreenOverlay'),warning=r?.mode==='parent'&&r.health?.warning;
+  overlay.classList.toggle('warning',!!warning);
+  $('blackScreenText').textContent=warning?r.health.title+'\n'+r.health.detail+'\nKlepnutím se vrátíš.':r?.mode==='child'?'Chůvička běží • kamera / mikrofon podle zvoleného režimu\nKlepnutím se vrátíš.':r?.health?.key==='healthy'?'Chůvička běží • příjem obrazu / zvuku\nKlepnutím se vrátíš.':'Čekám na živý přenos.\nKlepnutím se vrátíš.';
+}
+function parentHealth(r,key,title,detail,warning=false,alarm=false){
+  if(!alive(r)||r.mode!=='parent')return;
+  const changed=r.health?.key!==key;
+  r.health={key,title,detail,warning};
+  say(r,title,detail);
+  if(warning&&changed){
+    // Make the warning visible even if sound or vibration is blocked.
+    $('blackScreenOverlay').classList.remove('active');
+    if(alarm)disconnectBeep();
+  }
+  dimText(r);
+}
+function markLost(r,reason){
+  if(!alive(r))return;r.lost=true;
+  parentHealth(r,'connection','⚠ Spojení přerušeno',reason,true,true);
+  show('remoteVideoParent',false);show('parentVideoInfo',false);show('playMedia',false);
+}
 function clearPeerMedia(){for(const id of ['remoteVideoParent','remoteAudioParent']){const el=$(id);el.pause();el.srcObject=null;show(id,false);}show('playMedia',false);show('parentVideoInfo',false);show('parentVerifyBox',false);}
 function closePeer(r){
   const p=r.peer;if(!p)return;
@@ -75,7 +98,7 @@ async function verificationCode(offer,answer,id){
 function newPeer(r,id){
   closePeer(r);
   const pc=new RTCPeerConnection(rtcCfg);
-  const p={pc,id,unsubs:[],pending:[],remote:false,closed:false,approved:false,tracks:new Map(),lastFrameAt:Date.now(),lastMediaTime:-1};
+  const p={pc,id,unsubs:[],pending:[],remote:false,closed:false,approved:false,tracks:new Map(),unavailableSince:{},playError:{},attachedAt:{},lastFrameAt:Date.now(),lastMediaTime:-1};
   r.peer=p;
   const remoteRole=r.mode==='child'?'parent':'child';
   pc.onicecandidate=e=>{if(e.candidate&&peerAlive(r,p))push(ref(db(),path(r,'sessions/'+id+'/candidates/'+r.mode)),e.candidate.toJSON()).catch(console.warn);};
@@ -172,7 +195,16 @@ async function joinParent(){
       p.channel=e.channel;p.channel.onmessage=event=>{if(peerAlive(r,p)&&event.data==='alive'){r.lastStatus=Date.now();if(p.approved)refreshParent(r);}};
       p.channel.onclose=()=>{if(peerAlive(r,p)&&p.approved)markLost(r,'Dětská jednotka se odpojila.');};
     };
-    p.pc.ontrack=e=>{if(!peerAlive(r,p))return;p.tracks.set(e.track.kind,e.track);e.track.addEventListener('ended',()=>{if(peerAlive(r,p))markLost(r,'Příchozí stopa přestala fungovat.');});e.track.addEventListener('unmute',()=>{if(peerAlive(r,p)&&p.approved)attachMedia(r,p);});if(p.approved)attachMedia(r,p);};
+    p.pc.ontrack=e=>{
+      if(!peerAlive(r,p))return;
+      const t=e.track;p.tracks.set(t.kind,t);delete p.unavailableSince[t.kind];
+      for(const event of ['mute','unmute','ended'])t.addEventListener(event,()=>{
+        if(!peerAlive(r,p)||p.tracks.get(t.kind)!==t||!p.approved)return;
+        if(event==='unmute'&&t.kind==='video'){p.lastFrameAt=Date.now();p.videoWarning=false;}
+        refreshParent(r);
+      });
+      if(p.approved){attachMedia(r,p);refreshParent(r);}
+    };
     peerSub(r,p,onValue(ref(db(),path(r,'sessions/'+id+'/offer')),async snap=>{
       const offer=snap.val();if(!offer||!peerAlive(r,p)||p.offer)return;p.offer=offer;
       try{await remoteDescription(r,p,offer);if(!peerAlive(r,p))return;
@@ -185,7 +217,7 @@ async function joinParent(){
     peerSub(r,p,onValue(ref(db(),path(r,'sessions/'+id+'/decision')),snap=>{
       const decision=snap.val();if(!decision||!peerAlive(r,p))return;
       if(!decision.approved){callError(r,Error(decision.reason||'Připojení zamítnuto.'));return;}
-      p.approved=true;r.lastStatus=Date.now();p.lastFrameAt=Date.now();clearTimeout(p.timeout);show('parentVerifyBox',false);attachMedia(r,p);refreshParent(r);
+      p.approved=true;p.approvedAt=Date.now();r.lastStatus=Date.now();p.lastFrameAt=Date.now();clearTimeout(p.timeout);show('parentVerifyBox',false);attachMedia(r,p);refreshParent(r);
     }));
     sub(r,onValue(ref(db(),path(r,'status')),snap=>{if(!alive(r))return;if(!snap.val()?.active&&!p.approved){markLost(r,'Dětská jednotka se odpojila.');return;}if(!p.approved)r.lastStatus=Date.now();}));
     const claimed=await runTransaction(ref(db(),path(r,'parentRequest')),v=>!v||v.cancelled?{protocol:22,id,requestedAt:serverTimestamp(),cancelled:false}:undefined);
@@ -194,42 +226,98 @@ async function joinParent(){
     if(!alive(r))return;r.lastStatus=Date.now();interval(r,()=>checkParent(r),1000);
   }catch(e){callError(r,e);}
 }
-function attachMedia(r,p){
+function mediaElement(kind){return $(kind==='audio'?'remoteAudioParent':'remoteVideoParent');}
+function tryPlay(r,p,kind){
+  const el=mediaElement(kind);p.playError[kind]=false;
+  try{
+    el.play().then(()=>{if(peerAlive(r,p)){p.playError[kind]=false;refreshParent(r);}}).catch(()=>{
+      if(peerAlive(r,p)){p.playError[kind]=true;refreshParent(r);}
+    });
+  }catch{p.playError[kind]=true;}
+}
+function attachMedia(r,p,force=false){
   if(!peerAlive(r,p)||!p.approved)return;
   for(const kind of ['audio','video']){
-    const t=p.tracks.get(kind),el=$(kind==='audio'?'remoteAudioParent':'remoteVideoParent');
-    if(!t)continue;if(el.srcObject?.getTracks()[0]!==t)el.srcObject=new MediaStream([t]);
-    if(kind==='audio'){el.muted=false;el.volume=1;}
-    else el.muted=true;
-    if(!r.lost)show(el.id);el.play().catch(()=>{if(peerAlive(r,p))show('playMedia');});
+    const t=p.tracks.get(kind),el=mediaElement(kind);
+    if(!t)continue;
+    const fresh=el.srcObject?.getTracks()[0]!==t;
+    if(fresh){
+      el.srcObject=new MediaStream([t]);p.attachedAt[kind]=Date.now();
+      if(kind==='audio'){el.muted=false;el.volume=1;}else el.muted=true;
+    }
+    if(force){
+      p.attachedAt[kind]=Date.now();
+      if(kind==='audio'){el.muted=false;if(!el.volume)el.volume=1;}
+    }
+    if(fresh||force)tryPlay(r,p,kind);
   }
+}
+function sustained(p,key,bad,now){
+  if(!bad){delete p.unavailableSince[key];return false;}
+  p.unavailableSince[key]??=now;
+  return now-p.unavailableSince[key]>=3000;
+}
+function mediaHealth(r,p,kind,now){
+  const t=p.tracks.get(kind),el=mediaElement(kind);
+  const title=kind==='audio'?'Zvuk':'Obraz';
+  const unavailable=!t||t.readyState!=='live'||t.muted||!t.enabled;
+  const unavailableLong=sustained(p,kind,unavailable,now);
+  if(t?.readyState==='ended'||unavailableLong)return {key:kind+'-unavailable',warning:true,alarm:true,title:'⚠ '+title+' není dostupný',detail:(kind==='audio'?'Mikrofon':'Kamera')+' neposílá funkční stopu. Zkontroluj dětskou jednotku.',hide:kind==='video'};
+  if(unavailable)return {key:kind+'-waiting',title:'Čekám na '+(kind==='audio'?'zvuk':'obraz'),detail:'Stopa se zatím neobnovila.',hide:kind==='video'};
+  const paused=el.paused||p.playError[kind]||(kind==='audio'&&(el.muted||el.volume===0));
+  const starting=now-(p.attachedAt[kind]??p.approvedAt??now)<3000;
+  if(paused){
+    if(starting&&!p.playError[kind])return {key:kind+'-waiting',title:'Čekám na '+(kind==='audio'?'zvuk':'obraz'),detail:'Spouštím přehrávač.'};
+    return {key:kind+'-playback',warning:true,alarm:false,title:'⚠ '+title+' se nepřehrává',detail:'Klepni na Spustit obraz a zvuk.',play:true};
+  }
+  const buffering=el.readyState<2||!!el.error;
+  const bufferingLong=sustained(p,kind+'-buffer',buffering,now);
+  if(el.error||bufferingLong)return {key:kind+'-buffer',warning:true,alarm:true,title:'⚠ '+title+' se nenačítá',detail:'Zkus spustit přehrávač znovu, případně zkontroluj dětskou jednotku.',play:true,hide:kind==='video'};
+  if(buffering)return {key:kind+'-waiting',title:'Čekám na '+(kind==='audio'?'zvuk':'obraz'),detail:'Načítám přenos.'};
+  if(kind==='video'&&p.videoWarning)return {key:'video-stalled',warning:true,alarm:true,title:'⚠ Obraz se neobnovuje',detail:'Zkontroluj dětskou jednotku. Zvuk může dál fungovat.',hide:true,play:true};
+  return null;
 }
 function refreshParent(r){
   const p=r.peer;if(!peerAlive(r,p)||!p.approved)return;
-  if(p.pc.connectionState==='connected'&&Date.now()-r.lastStatus<7000&&p.tracks.get('audio')?.readyState==='live'){
-    const wasLost=r.lost;r.lost=false;if(wasLost)attachMedia(r,p);
-    say(r,'● Připojeno',r.hasVideo?'Přímý přenos obrazu a zvuku.':'Přímý přenos zvuku.');
-    if(r.hasVideo&&!p.videoWarning){show('parentVideoInfo');$('parentVideoInfo').textContent='Živý obraz';}
-  }else if(!r.lost)say(r,'Navazuji přenos','Čekám na obraz a zvuk.');
+  const now=Date.now();
+  if(now-r.lastStatus>7000){markLost(r,'Dětská jednotka déle než 7 sekund neodpovídá.');return;}
+  if(p.pc.connectionState!=='connected'){
+    if(r.everConnected||p.disconnectedAt)markLost(r,'Přímé spojení je přerušené.');
+    else parentHealth(r,'connecting','Navazuji přenos','Čekám na obraz a zvuk.');
+    return;
+  }
+  r.lost=false;
+  const audio=mediaHealth(r,p,'audio',now),video=r.hasVideo?mediaHealth(r,p,'video',now):null;
+  const issues=[audio,video].filter(Boolean);
+  show('remoteAudioParent',!!p.tracks.get('audio'));
+  show('remoteVideoParent',r.hasVideo&&!!p.tracks.get('video')&&!video?.hide);
+  show('playMedia',issues.some(i=>i.play));
+  if(r.hasVideo){
+    show('parentVideoInfo');$('parentVideoInfo').textContent=video?video.title:'Živý obraz';
+    $('parentVideoInfo').classList.toggle('connection-warning',!!video?.warning);
+  }else show('parentVideoInfo',false);
+  const main=issues.find(i=>i.warning)||issues[0];
+  if(main){
+    const detail=main.detail+(issues.length>1?' '+issues.find(i=>i!==main).title+'.':'');
+    parentHealth(r,main.key,main.title,detail,!!main.warning,!!main.alarm);
+  }else parentHealth(r,'healthy','● Připojeno',r.hasVideo?'Přímý přenos obrazu a zvuku.':'Přímý přenos zvuku.');
 }
 async function checkParent(r){
   if(!alive(r)||!r.peer?.approved)return;const p=r.peer,v=$('remoteVideoParent');
-  if(Date.now()-r.lastStatus>7000){markLost(r,'Dětská jednotka déle než 7 sekund neodpovídá.');return;}
-  if(p.pc.connectionState!=='connected'){if(r.everConnected||p.disconnectedAt)markLost(r,'Přímé spojení je přerušené.');return;}
-  if(p.tracks.get('audio')?.readyState!=='live'){markLost(r,'Zvuková stopa není dostupná.');return;}
-  if(r.hasVideo){
+  refreshParent(r);
+  if(r.lost||p.pc.connectionState!=='connected'||!r.hasVideo||p.checkingStats)return;
+  // Decoded frames are a better sign of a moving stream than the media clock.
+  // Never interpret silence or zero audio level as a failure.
+  if(v.paused||p.tracks.get('video')?.muted){p.lastFrameAt=Date.now();return;}
+  p.checkingStats=true;
+  try{
     let frames=null;
     try{const stats=await p.pc.getStats();if(!peerAlive(r,p))return;for(const stat of stats.values())if(stat.type==='inbound-rtp'&&(stat.kind==='video'||stat.mediaType==='video')&&Number.isFinite(stat.framesDecoded))frames=(frames??0)+stat.framesDecoded;}catch{}
     if(!peerAlive(r,p))return;
-    if(frames!==null?frames>(p.lastFrames??-1):v.currentTime>p.lastMediaTime+.01){p.lastFrames=frames;p.lastMediaTime=v.currentTime;p.lastFrameAt=Date.now();}
-    if(Date.now()-p.lastFrameAt>7000){
-      show('parentVideoInfo');$('parentVideoInfo').textContent='⚠ Obraz se neobnovuje. Zkontroluj dětskou jednotku.';
-      show('remoteVideoParent',false);show('playMedia');if(!p.videoWarning){p.videoWarning=true;disconnectBeep();}
-      return;
-    }
-    if(p.videoWarning){p.videoWarning=false;show('remoteVideoParent');}
-  }
-  refreshParent(r);
+    if(frames!==null?frames>(p.lastFrames??-1):v.currentTime>p.lastMediaTime+.01){p.lastFrames=frames;p.lastMediaTime=v.currentTime;p.lastFrameAt=Date.now();p.videoWarning=false;}
+    else if(Date.now()-p.lastFrameAt>7000)p.videoWarning=true;
+    refreshParent(r);
+  }finally{p.checkingStats=false;}
 }
 async function endRun(r=state.run,reset=true){
   if(!r||!alive(r))return;r.stopped=true;state.run=null;
@@ -238,7 +326,7 @@ async function endRun(r=state.run,reset=true){
   for(const off of r.unsubs){try{off();}catch{}}for(const t of r.timers)clearInterval(t);
   state.beepCtx?.close().catch(()=>{});state.beepCtx=null;stopAwake();$('childCapture').textContent='Kamera a mikrofon vypnuté.';
   if(!state.run)setBusy(false);
-  if(reset){$('connChild').textContent='Zastaveno';$('parentStatus').textContent='Odpojeno';$('childInfo').textContent='Přenos je vypnutý.';$('parentInfo').textContent='Přenos je vypnutý.';}
+  if(reset){$('connChild').textContent='Zastaveno';$('parentStatus').classList.remove('connection-warning');$('parentStatus').textContent='Odpojeno';$('childInfo').textContent='Přenos je vypnutý.';$('parentInfo').textContent='Přenos je vypnutý.';}
   try{
     if(r.owns){await runTransaction(ref(db(),path(r)),v=>v?.owner===r.token?null:undefined);await r.disconnect?.cancel();}
     else if(r.requestId){await runTransaction(ref(db(),path(r,'parentRequest')),v=>v?.id===r.requestId?{...v,cancelled:true}:undefined);await remove(ref(db(),path(r,'sessions/'+r.requestId)));}
@@ -246,8 +334,11 @@ async function endRun(r=state.run,reset=true){
 }
 $('childTab').onclick=()=>setMode('child');$('parentTab').onclick=()=>setMode('parent');$('startChild').onclick=startChild;$('joinParent').onclick=joinParent;$('stopChild').onclick=()=>endRun();$('stopParent').onclick=()=>endRun();
 $('themeBtn').onclick=()=>{const dark=document.body.dataset.theme!=='dark';document.body.dataset.theme=dark?'dark':'light';$('themeBtn').textContent=dark?'☀️':'🌙';};
-$('blackScreenBtn').onclick=()=>{$('blackScreenText').textContent=state.run?.mode==='child'?'Chůvička běží • kamera / mikrofon podle zvoleného režimu\nKlepnutím se vrátíš.':'Chůvička běží • příjem obrazu / zvuku\nKlepnutím se vrátíš.';$('blackScreenOverlay').classList.add('active');$('blackScreenOverlay').focus();};
+$('blackScreenBtn').onclick=()=>{dimText(state.run);$('blackScreenOverlay').classList.add('active');$('blackScreenOverlay').focus();};
 $('blackScreenOverlay').onclick=()=>$('blackScreenOverlay').classList.remove('active');$('blackScreenOverlay').onkeydown=e=>{if(['Enter',' ','Escape'].includes(e.key)){e.preventDefault();$('blackScreenOverlay').classList.remove('active');}};
-$('playMedia').onclick=()=>{const r=state.run;if(!r?.peer)return;show('playMedia',false);attachMedia(r,r.peer);};
+$('playMedia').onclick=()=>{const r=state.run;if(!r?.peer)return;show('playMedia',false);attachMedia(r,r.peer,true);refreshParent(r);};
+for(const kind of ['audio','video'])for(const event of ['playing','pause','volumechange','waiting','error','loadeddata']){
+  mediaElement(kind).addEventListener(event,()=>{const r=state.run;if(r?.mode==='parent'&&r.peer?.approved){if(event==='playing')r.peer.playError[kind]=false;refreshParent(r);}});
+}
 $('childRoom').value=randomCode();
 if('serviceWorker'in navigator)navigator.serviceWorker.register('./service-worker.js').catch(console.warn);
