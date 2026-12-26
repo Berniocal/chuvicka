@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Chůvička – obraz a zvuk</title>
-<meta name="app-version" content="22">
+<meta name="app-version" content="23">
   <style>
     :root{
       --bg:#d9e9cf;
@@ -164,7 +164,9 @@
 .capture-status{font-size:14px;font-weight:800;margin:10px 0 0}
 .connection{font-size:20px;font-weight:900;margin:10px 0 5px}
 .verify{font-size:32px;letter-spacing:.13em;text-align:center;margin:10px 0;font-weight:950}
-#blackScreenOverlay span{color:#777;font-size:12px;text-align:center;padding:18px}
+#blackScreenOverlay span{color:#777;font-size:12px;text-align:center;padding:18px;white-space:pre-line}
+#blackScreenOverlay.warning span{color:#ffb6b6;font-size:19px;font-weight:800;line-height:1.55}
+.connection-warning{color:#b52431;font-weight:900}body[data-theme="dark"] .connection-warning{color:#ff929b}
 #keepAwakeVideo{position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:.01;pointer-events:none;z-index:100000}
 #blackScreenBtn{display:none}body.monitoring #blackScreenBtn{display:block}
 #parentAudioNotice{margin-top:8px}
@@ -202,5 +204,5 @@
 </section>
 <section class="card"><p class="small" style="margin:0">Nejlépe na stejné Wi-Fi, klidně přes extender. Internet je potřeba pro navázání spojení. Nezamykat displej ani neodcházet z aplikace; použij ztlumení obrazovky. Při výpadku zkontroluj dítě osobně.</p><p id="awakeInfo" class="small" aria-live="polite"></p></section>
 </div>
-<script type="module" src="./app.mjs?v=22"></script>
+<script type="module" src="./app.mjs?v=23"></script>
 </body></html>
